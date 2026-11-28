@@ -53,6 +53,7 @@ impl BrowserSlot {
 struct HandoffWindow {
     owner: String,
     child: Child,
+    profile: PathBuf,
     url: String,
 }
 struct BrowserSession {
@@ -256,6 +257,7 @@ impl BrowserController {
                 "BROWSER_UNAVAILABLE: install Chromium/Chrome or set absolute CELOOM_BROWSER_PATH",
             )?;
             let profile = profile_for(&self.data_dir, owner).await?;
+            terminate_profile_processes(&profile).await;
             for lock_file in [
                 "DevToolsActivePort",
                 "SingletonLock",
@@ -285,11 +287,16 @@ impl BrowserController {
                 }
             }
             cmd.args([
+                "--remote-debugging-address=127.0.0.1",
+                "--remote-debugging-port=0",
                 "--no-first-run",
                 "--no-default-browser-check",
+                "--disable-background-networking",
                 "--disable-sync",
+                "--disable-extensions",
                 "--disable-blink-features=AutomationControlled",
                 "--lang=zh-CN",
+                "--user-agent=Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
                 "--password-store=basic",
                 "--window-size=1280,860",
                 "--new-window",
@@ -311,6 +318,7 @@ impl BrowserController {
             *slot.handoff.lock().await = Some(HandoffWindow {
                 owner: owner.to_owned(),
                 child,
+                profile,
                 url: target_url.clone(),
             });
             return output(json!({
@@ -770,18 +778,53 @@ fn endpoint_from_active_port(text: &str) -> Result<String> {
     );
     Ok(format!("ws://127.0.0.1:{port}{path}"))
 }
+async fn read_handoff_current_url(profile: &Path) -> Option<String> {
+    let port_file = tokio::fs::read_to_string(profile.join("DevToolsActivePort")).await.ok()?;
+    let port = port_file.lines().next()?.trim().parse::<u16>().ok()?;
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .timeout(Duration::from_millis(500))
+        .build()
+        .ok()?;
+    let list: Value = client
+        .get(format!("http://127.0.0.1:{port}/json/list"))
+        .send()
+        .await
+        .ok()?
+        .json()
+        .await
+        .ok()?;
+    list.as_array()?
+        .iter()
+        .find(|t| t["type"].as_str() == Some("page"))
+        .and_then(|t| t["url"].as_str())
+        .filter(|u| !u.is_empty() && *u != "about:blank" && validate_url(u).is_ok())
+        .map(str::to_string)
+}
+
 async fn close_slot_handoff(slot: &BrowserSlot) -> Option<String> {
     let mut h = slot.handoff.lock().await;
     if let Some(mut win) = h.take() {
+        let current_url = read_handoff_current_url(&win.profile).await.unwrap_or(win.url);
+        // Graceful SIGTERM first so Chrome flushes cookies & LocalStorage SQLite WAL to disk.
         if let Some(pid) = win.child.id() {
             let _ = nix::sys::signal::killpg(
                 nix::unistd::Pid::from_raw(pid as i32),
-                nix::sys::signal::Signal::SIGKILL,
+                nix::sys::signal::Signal::SIGTERM,
             );
         }
-        let _ = win.child.start_kill();
-        let _ = timeout(Duration::from_secs(2), win.child.wait()).await;
-        Some(win.url)
+        if timeout(Duration::from_millis(2500), win.child.wait()).await.is_err() {
+            if let Some(pid) = win.child.id() {
+                let _ = nix::sys::signal::killpg(
+                    nix::unistd::Pid::from_raw(pid as i32),
+                    nix::sys::signal::Signal::SIGKILL,
+                );
+            }
+            let _ = win.child.start_kill();
+            let _ = timeout(Duration::from_secs(2), win.child.wait()).await;
+        }
+        terminate_profile_processes(&win.profile).await;
+        Some(current_url)
     } else {
         None
     }
@@ -1003,11 +1046,19 @@ async fn terminate(session: &mut BrowserSession) {
     if let Some(pid) = session.child.id() {
         let _ = nix::sys::signal::killpg(
             nix::unistd::Pid::from_raw(pid as i32),
-            nix::sys::signal::Signal::SIGKILL,
+            nix::sys::signal::Signal::SIGTERM,
         );
     }
-    let _ = session.child.start_kill();
-    let _ = timeout(Duration::from_secs(3), session.child.wait()).await;
+    if timeout(Duration::from_millis(1500), session.child.wait()).await.is_err() {
+        if let Some(pid) = session.child.id() {
+            let _ = nix::sys::signal::killpg(
+                nix::unistd::Pid::from_raw(pid as i32),
+                nix::sys::signal::Signal::SIGKILL,
+            );
+        }
+        let _ = session.child.start_kill();
+        let _ = timeout(Duration::from_secs(2), session.child.wait()).await;
+    }
     terminate_profile_processes(&session.profile).await;
     remove_profile(&session.profile).await;
     session.healthy = false;

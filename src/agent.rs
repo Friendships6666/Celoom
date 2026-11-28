@@ -1303,6 +1303,7 @@ impl Engine {
         }
     }
     async fn run(&self, session: &Session, cancel: CancellationToken) -> Result<String> {
+        let mut self_compact_rescues = 0u8;
         loop {
             if cancel.is_cancelled() {
                 bail!("Cancelled");
@@ -1506,6 +1507,34 @@ impl Engine {
                         )
                         .await?;
                     tokio::select! {_=cancel.cancelled()=>bail!("Cancelled"),_=tokio::time::sleep(Duration::from_millis(500))=>{}}
+                    continue;
+                }
+                if is_unprompted_self_compaction(&generated.text) && self_compact_rescues < 2 {
+                    self_compact_rescues += 1;
+                    self.inner
+                        .store
+                        .set_status(&session.id, "auto_compacting")
+                        .await?;
+                    self.inner
+                        .store
+                        .append_event(
+                            &session.id,
+                            "context_warning",
+                            json!({"message":"检测到模型自发输出压缩摘要，正在整理上下文后继续当前任务。"}),
+                        )
+                        .await?;
+                    self.compact_run(session, cancel.clone()).await?;
+                    if cancel.is_cancelled() {
+                        bail!("Cancelled");
+                    }
+                    self.inner.store.set_status(&session.id, "running").await?;
+                    self.inner
+                        .store
+                        .append_context(
+                            &session.id,
+                            vec![json!({"role":"user","content":"Context has been compacted cleanly. Do not output <analysis>/<summary> blocks; continue executing the current task using tools."})],
+                        )
+                        .await?;
                     continue;
                 }
                 return Ok(generated.text);
@@ -2969,6 +2998,10 @@ fn within_budget(items: &[Value], snapshot: &Snapshot, compact: bool) -> Result<
     let threshold = snapshot.context_window.saturating_mul(pct) / 100;
     Ok(estimated < threshold)
 }
+fn is_unprompted_self_compaction(text: &str) -> bool {
+    text.contains("<analysis>") && (text.contains("<summary>") || text.contains("</summary>"))
+}
+
 fn compact_transcript(items: &[Value]) -> Result<String> {
     let mut portable = Vec::new();
     for item in items {

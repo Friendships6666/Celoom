@@ -188,7 +188,15 @@ impl Computer {
             "Computer owner must be an existing session UUID"
         );
         if action.action == "status" {
-            return Ok((self.status().await.to_string(), vec![]));
+            let mut st = self.status().await;
+            if let Some(obj) = st.as_object_mut() {
+                obj.insert("current_session".into(), json!(owner));
+                obj.insert(
+                    "browser".into(),
+                    self.inner.browser.status_for(Some(owner)).await,
+                );
+            }
+            return Ok((st.to_string(), vec![]));
         }
         if action.action == "stop" {
             self.stop(Some(owner)).await?;

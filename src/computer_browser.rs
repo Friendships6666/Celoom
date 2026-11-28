@@ -142,6 +142,9 @@ impl BrowserController {
         Ok(())
     }
     pub async fn status(&self) -> Value {
+        self.status_for(None).await
+    }
+    pub async fn status_for(&self, current_owner: Option<&str>) -> Value {
         let binary = browser_binary();
         let slots: Vec<(String, Arc<BrowserSlot>)> = self
             .slots
@@ -151,6 +154,7 @@ impl BrowserController {
             .map(|(k, v)| (k.clone(), v.clone()))
             .collect();
         let mut running = false;
+        let mut current_running = false;
         let mut owners = Vec::new();
         let mut sandbox = None;
         for (id, slot) in &slots {
@@ -159,6 +163,9 @@ impl BrowserController {
                 && s.healthy
             {
                 running = true;
+                if current_owner == Some(id.as_str()) {
+                    current_running = true;
+                }
                 owners.push(id.clone());
                 sandbox = Some(s.sandbox);
             }
@@ -170,12 +177,20 @@ impl BrowserController {
             },
             Err(_) => json!({"busy":true}),
         };
-        json!({"available":binary.is_some(),"binary":binary,"running":running,"busy":false,"network":network,
-            "owner":owners.first().cloned(),"owners":owners,"active_count":owners.len(),"isolation":"exclusive_per_session_profile",
+        let current_profile = current_owner.map(|id| {
+            self.data_dir
+                .join("computer")
+                .join("profiles")
+                .join(id)
+                .to_string_lossy()
+                .into_owned()
+        });
+        json!({"available":binary.is_some(),"binary":binary,"running":running,"current_session_running":current_running,"current_session":current_owner,"current_profile":current_profile,"busy":false,"network":network,
+            "owner":current_owner.or_else(|| owners.first().map(String::as_str)),"owners":owners,"active_count":owners.len(),"isolation":"exclusive_per_session_profile",
             "host_input":false,"attached":false,"viewport":{"width":WIDTH,"height":HEIGHT},
             "sandbox":sandbox,
             "capabilities":["open","observe","click","fill","type","key","scroll","hover","back","wait","eval","cookies","handoff","resume_headless","screenshot","stop"],
-            "limitations":["Each session owns an exclusive isolated browser instance; unlimited concurrent sessions supported.","Persistent cookies imported via settings are shared into each new browser instance."]})
+            "limitations":["Each session owns an exclusive isolated browser instance (keyed by session UUID); never share or confuse profiles across sessions.","Persistent cookies imported via settings are shared into each new browser instance."]})
     }
     pub async fn stop(&self, owner: Option<&str>) -> Result<()> {
         let targets: Vec<Arc<BrowserSlot>> = match owner {
@@ -795,6 +810,7 @@ async fn launch(
         "BROWSER_UNAVAILABLE: install Chromium/Chrome or set absolute CELOOM_BROWSER_PATH",
     )?;
     let profile = profile_for(data_dir, owner).await?;
+    terminate_profile_processes(&profile).await;
     for lock_file in ["DevToolsActivePort", "SingletonLock", "SingletonSocket", "SingletonCookie"] {
         let _ = tokio::fs::remove_file(profile.join(lock_file)).await;
     }
@@ -936,6 +952,53 @@ async fn remove_profile(profile: &Path) {
         let _ = tokio::fs::remove_dir_all(profile).await;
     }
 }
+async fn terminate_profile_processes(profile: &Path) {
+    let needle = format!("--user-data-dir={}", profile.to_string_lossy());
+    if !needle.contains("/computer/profiles/") {
+        return;
+    }
+    let my_pid = std::process::id();
+    let Ok(mut entries) = tokio::fs::read_dir("/proc").await else {
+        return;
+    };
+    let mut matched = Vec::new();
+    while let Ok(Some(entry)) = entries.next_entry().await {
+        let name = entry.file_name();
+        let Ok(pid) = name.to_string_lossy().parse::<u32>() else {
+            continue;
+        };
+        if pid <= 1 || pid == my_pid {
+            continue;
+        }
+        let Ok(bytes) = tokio::fs::read(entry.path().join("cmdline")).await else {
+            continue;
+        };
+        if bytes.is_empty() {
+            continue;
+        }
+        let cmdline = String::from_utf8_lossy(&bytes).replace('\0', " ");
+        if cmdline.contains(&needle) {
+            matched.push(pid);
+        }
+    }
+    if matched.is_empty() {
+        return;
+    }
+    for pid in &matched {
+        let _ = nix::sys::signal::kill(
+            nix::unistd::Pid::from_raw(*pid as i32),
+            nix::sys::signal::Signal::SIGTERM,
+        );
+    }
+    tokio::time::sleep(Duration::from_millis(250)).await;
+    for pid in matched {
+        let _ = nix::sys::signal::kill(
+            nix::unistd::Pid::from_raw(pid as i32),
+            nix::sys::signal::Signal::SIGKILL,
+        );
+    }
+}
+
 async fn terminate(session: &mut BrowserSession) {
     if let Some(pid) = session.child.id() {
         let _ = nix::sys::signal::killpg(
@@ -945,6 +1008,7 @@ async fn terminate(session: &mut BrowserSession) {
     }
     let _ = session.child.start_kill();
     let _ = timeout(Duration::from_secs(3), session.child.wait()).await;
+    terminate_profile_processes(&session.profile).await;
     remove_profile(&session.profile).await;
     session.healthy = false;
 }

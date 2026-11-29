@@ -661,10 +661,15 @@ fn validate_dag(dag: &DagArgs) -> Result<()> {
         }
         let parsed_args = node
             .resolved_args()
-            .with_context(|| format!("Invalid args on DAG node '{}'", node.id))?;
+            .map_err(|err| anyhow::anyhow!("Invalid args on DAG node '{}': {err:#}", node.id))?;
         if !parsed_args.to_string().contains("{{") {
-            validate(&node.tool, &parsed_args)
-                .with_context(|| format!("Invalid args for DAG node '{}'", node.id))?;
+            validate(&node.tool, &parsed_args).map_err(|err| {
+                anyhow::anyhow!(
+                    "Invalid args for DAG node '{}' ({}): {err:#}",
+                    node.id,
+                    node.tool
+                )
+            })?;
         }
     }
     // Topological cycle check via Kahn's algorithm.
@@ -825,7 +830,7 @@ fn all_schemas() -> Vec<Value> {
         ),
         function(
             "dag",
-            "Execute 1..32 tool calls as a parallel wave or branching DAG in ONE roundtrip. Pure-parallel minimal syntax (omit id/args/deps/on): {\"nodes\":[{\"tool\":\"web_fetch\",\"url\":\"https://...\"},{\"tool\":\"bash\",\"command\":\"cargo test\"}]}. With dependencies/branching: add id, deps:[\"id1\"], on:\"success\"|\"failure\"|\"always\", and optional {{id1.output}}/{{id1.status}} templates. Parameters can be flat on the node OR inside args:{...} (plain JSON object, NEVER stringify/escape). Inner tools & exact fields:\n- read(path, offset?, limit?)\n- write(path, content, expected_revision?)\n- edit(path, old_string, new_string, replace_all?)\n- glob(pattern, path?, max_results?)\n- grep(pattern, path?, glob?, max_results?, case_sensitive?)\n- bash(command, cwd?, timeout_ms?, background?)\n- job(action:'poll'|'cancel', job_id, wait_ms?)\n- web_search(query, max_results?, depth?:'standard'|'deep', engine?)\n- web_fetch(url, max_chars?)\n- computer(action:'status'|'open'|'observe'|'click'|'double_click'|'right_click'|'fill'|'type'|'key'|'scroll'|'hover'|'back'|'wait'|'eval'|'cookies'|'handoff'|'resume_headless'|'screenshot'|'ocr'|'click_text'|'find_color'|'click_color'|'launch'|'stop', target?, ref_id?, url?, text?, x?, y?, key?, button?, delta?, argv?, max_nodes?, max_depth?, color?)",
+            "Execute 1..32 tool calls as a parallel wave or branching DAG in ONE roundtrip. Pure-parallel minimal syntax (omit id/args/deps/on): {\"nodes\":[{\"tool\":\"web_fetch\",\"url\":\"https://...\"},{\"tool\":\"bash\",\"command\":\"cargo test\"}]}. With dependencies/branching: add id, deps:[\"id1\"], on:\"success\"|\"failure\"|\"always\", and optional {{id1.output}}/{{id1.status}} templates. Parameters can be flat on the node OR inside args:{...} (plain JSON object, NEVER stringify/escape). Inner tools & exact fields:\n- read(path, offset?, limit?)\n- write(path, content, expected_revision?)\n- edit(path, old_string, new_string, expected_revision, replace_all?)  [expected_revision = SHA256 revision from read]\n- glob(pattern, path?, max_results?)\n- grep(pattern, path?, glob?, max_results?, case_sensitive?)\n- bash(command, cwd?, timeout_ms?, background?)\n- job(action:'poll'|'cancel', job_id, wait_ms?)\n- web_search(query, max_results?, depth?:'standard'|'deep', engine?)\n- web_fetch(url, max_chars?)\n- computer(action:'status'|'open'|'observe'|'click'|'double_click'|'right_click'|'fill'|'type'|'key'|'scroll'|'hover'|'back'|'wait'|'eval'|'cookies'|'handoff'|'resume_headless'|'screenshot'|'ocr'|'click_text'|'find_color'|'click_color'|'launch'|'stop', target?, ref_id?, url?, text?, x?, y?, key?, button?, delta?, argv?, max_nodes?, max_depth?, color?)",
             json!({
                 "nodes": {
                     "type": "array",

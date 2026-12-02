@@ -13,6 +13,7 @@ mod computer_fake_input;
 mod computer_host;
 mod files;
 mod image_tool;
+mod mcp;
 mod message_queue;
 mod models;
 mod network;
@@ -43,7 +44,7 @@ use axum::{
         IntoResponse, Response, Sse,
         sse::{Event as SseEvent, KeepAlive},
     },
-    routing::{get, patch, post},
+    routing::{any, get, patch, post},
 };
 use models::*;
 use rand::RngCore;
@@ -70,12 +71,18 @@ struct Assets;
 struct AppState {
     store: Store,
     engine: agent::Engine,
+    mcp: mcp::McpContext,
     quality: quality::QualityChecks,
     options: Arc<Options>,
     attempts: Arc<Mutex<HashMap<IpAddr, Vec<Instant>>>>,
     password_slots: Arc<Semaphore>,
     shutdown: tokio_util::sync::CancellationToken,
     automaton_tx: tokio::sync::broadcast::Sender<String>,
+}
+impl axum::extract::FromRef<AppState> for mcp::McpContext {
+    fn from_ref(state: &AppState) -> Self {
+        state.mcp.clone()
+    }
 }
 #[derive(Debug)]
 struct Options {
@@ -233,10 +240,12 @@ async fn main() -> Result<()> {
     let engine = agent::Engine::new(store.clone(), options.data_dir.clone());
     let address = SocketAddr::new(options.bind, options.port);
     let (automaton_tx, _) = tokio::sync::broadcast::channel::<String>(16);
+    let mcp = mcp::McpContext::new(store.clone(), engine.clone(), options.workspace.clone());
     let state = AppState {
         quality: quality::QualityChecks::new(store.clone()),
         store,
         engine,
+        mcp,
         options: Arc::new(options),
         attempts: Arc::new(Mutex::new(HashMap::new())),
         password_slots: Arc::new(Semaphore::new(2)),
@@ -396,6 +405,16 @@ fn app(state: AppState) -> Router {
         .route("/api/sessions/{id}/cancel", post(cancel_session))
         .route("/api/sessions/{id}/compact", post(compact_session))
         .route("/api/sessions/{id}/events", get(session_events))
+        .route("/mcp", any(mcp::mcp_handler))
+        .route("/mcp/{token}", any(mcp::mcp_path_token_handler))
+        .route(
+            "/.well-known/oauth-protected-resource",
+            get(mcp::oauth_protected_resource_handler),
+        )
+        .route(
+            "/.well-known/oauth-protected-resource/mcp",
+            get(mcp::oauth_protected_resource_handler),
+        )
         .fallback(static_asset)
         .layer(DefaultBodyLimit::max(24 * 1024 * 1024))
         .layer(middleware::from_fn_with_state(state.clone(), guard))
@@ -464,6 +483,43 @@ async fn guard(State(state): State<AppState>, request: Request, next: Next) -> R
             "Server is shutting down".into(),
         )
         .into_response();
+    }
+    let is_mcp_path = path == "/mcp"
+        || path
+            .strip_prefix("/mcp/")
+            .is_some_and(|rest| !rest.is_empty() && !rest.contains('/'))
+        || path == "/.well-known/oauth-protected-resource"
+        || path == "/.well-known/oauth-protected-resource/mcp";
+    if is_mcp_path {
+        let Ok(cfg) = state.store.config().await else {
+            return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+        };
+        if !cfg.mcp.enabled {
+            return StatusCode::NOT_FOUND.into_response();
+        }
+        if !cfg.mcp.public_url.trim().is_empty() {
+            let allowed = url::Url::parse(cfg.mcp.public_url.trim()).ok().map(|u| {
+                u[url::Position::BeforeHost..url::Position::AfterPort].to_lowercase()
+            });
+            let host_ok = request_host(request.headers()).is_some_and(|h| {
+                state.options.hosts.contains(&h) || allowed.as_deref() == Some(h.as_str())
+            });
+            if !host_ok {
+                return ApiError(
+                    StatusCode::FORBIDDEN,
+                    "Unrecognized Host for MCP endpoint.".into(),
+                )
+                .into_response();
+            }
+        }
+        let mut response = next.run(request).await;
+        let headers = response.headers_mut();
+        headers.insert(
+            "x-content-type-options",
+            HeaderValue::from_static("nosniff"),
+        );
+        headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+        return response;
     }
     if request_host(request.headers()).is_none_or(|h| !state.options.hosts.contains(&h)) {
         return ApiError(
@@ -1512,8 +1568,11 @@ mod tests {
             hosts,
             origins,
         };
+        let engine = agent::Engine::new(store.clone(), dir.path().into());
+        let mcp = mcp::McpContext::new(store.clone(), engine.clone(), dir.path().into());
         let state = AppState {
-            engine: agent::Engine::new(store.clone(), dir.path().into()),
+            engine,
+            mcp,
             quality: quality::QualityChecks::new(store.clone()),
             store,
             options: Arc::new(options),

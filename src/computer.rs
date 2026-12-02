@@ -245,16 +245,28 @@ impl Computer {
                         .host
                         .set_enabled(self.inner.store.computer_host_enabled().await?)
                         .await;
-                    let lease = self.inner.host.acquire(owner, &token).await?;
-                    let result = self
-                        .inner
-                        .desktop
-                        .execute_host(owner, &action, lease.token.clone())
-                        .await;
-                    if lease.token.is_cancelled() {
-                        let _ = self.inner.desktop.stop(Some(owner)).await;
+                    let read_only = matches!(
+                        action.action.as_str(),
+                        "screenshot" | "observe" | "ocr" | "find_color" | "wait"
+                    );
+                    if read_only {
+                        let ro_token = self.inner.host.acquire_read_only(&token).await?;
+                        self.inner
+                            .desktop
+                            .execute_host(owner, &action, ro_token)
+                            .await
+                    } else {
+                        let lease = self.inner.host.acquire(owner, &token).await?;
+                        let result = self
+                            .inner
+                            .desktop
+                            .execute_host(owner, &action, lease.token.clone())
+                            .await;
+                        if lease.token.is_cancelled() {
+                            let _ = self.inner.desktop.stop(Some(owner)).await;
+                        }
+                        result
                     }
-                    result
                 }
                 _ => unreachable!(),
             }
@@ -271,8 +283,9 @@ impl Computer {
                 );
             }
         };
+        let mut text = output.text;
         let mut items = Vec::new();
-        let mut data = json!({"action":action.action,"target":action.target(),"summary":crate::tools::bounded(&output.text,8000),"is_error":false});
+        let mut data = json!({"action":action.action,"target":action.target(),"summary":crate::tools::bounded(&text,8000),"is_error":false});
         if let Some(image) = output.image {
             use base64::Engine;
             ensure!(
@@ -284,6 +297,7 @@ impl Computer {
             tokio::fs::create_dir_all(&folder).await?;
             let path = folder.join(format!("{capture}.png"));
             tokio::fs::write(&path, &image.png).await?;
+            text.push_str(&format!(" (saved: {})", path.display()));
             data["capture_id"] = json!(capture);
             data["width"] = json!(image.width);
             data["height"] = json!(image.height);
@@ -293,7 +307,7 @@ impl Computer {
             .store
             .append_event(owner, "computer", data)
             .await?;
-        Ok((output.text, items))
+        Ok((text, items))
     }
     pub async fn set_host_enabled(&self, enabled: bool) -> Result<Value> {
         self.inner.store.set_computer_host_enabled(enabled).await?;

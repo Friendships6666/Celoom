@@ -1,5 +1,5 @@
 import type { QualityCheckInput, QualityPlan, QualityRun } from './qualityChecks';
-import { defaultSearchConfig, type AppConfig, type Bootstrap, type ComputerStatus, type Diagnostic, type FileListing, type Goal, type GoalAction, type Question, type RuntimeOverview, type MessageInput, type InterruptionResult, type Selection, type Session, type SessionDetail, type SessionSettings } from './types';
+import { defaultMcpConfig, defaultSearchConfig, type AppConfig, type Bootstrap, type ComputerStatus, type Diagnostic, type FileListing, type Goal, type GoalAction, type Question, type RuntimeOverview, type MessageInput, type InterruptionResult, type Selection, type Session, type SessionDetail, type SessionSettings } from './types';
 
 export class ApiError extends Error {
   constructor(message: string, public status: number, public code?: string) { super(message); this.name = 'ApiError'; }
@@ -73,11 +73,12 @@ export const errorMessage = (error: unknown) => error instanceof Error ? error.m
 // A response must never repopulate an input with a secret, even if an older backend returns one.
 export function sanitizeConfig(config: AppConfig): AppConfig {
   const { api_key: _apiKey, ...search } = { ...defaultSearchConfig(), ...config.search };
+  const { token: _mcpToken, ...mcp } = { ...defaultMcpConfig(), ...config.mcp };
   // Pool entries are references only; never retain accidentally returned credentials.
   const subagent_models = (config.subagent_models ?? []).map(({ id, name, selection, reasoning_effort }) => ({
     id, name, selection: { site_id: selection.site_id, key_id: selection.key_id, model_id: selection.model_id }, reasoning_effort,
   }));
-  return { ...config, search, subagent_models, sites: config.sites.map(site => ({ ...site, keys: site.keys.map(key => {
+  return { ...config, search, mcp, subagent_models, sites: config.sites.map(site => ({ ...site, keys: site.keys.map(key => {
     const { secret: _secret, ...safe } = key;
     return { ...safe, models: safe.models.map(model => ({ ...model, omit_tool_strict: model.omit_tool_strict !== false })) };
   }) })) };

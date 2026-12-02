@@ -113,6 +113,92 @@ impl Engine {
     pub fn computer(&self) -> crate::computer::Computer {
         self.inner.computer.clone()
     }
+    /// Executes an MCP tool call by directly reusing Engine's leaf, DAG, image, and subagent paths.
+    pub async fn execute_mcp_tool(
+        &self,
+        workspace: &Path,
+        _owner: &str,
+        call: Call,
+        cancel: CancellationToken,
+    ) -> Result<(String, Vec<Value>)> {
+        let config = self.inner.store.config().await?;
+        let first_selection = config
+            .sites
+            .iter()
+            .flat_map(|s| {
+                s.keys.iter().flat_map(move |k| {
+                    k.models.iter().map(move |m| Selection {
+                        site_id: s.id.clone(),
+                        key_id: k.id.clone(),
+                        model_id: m.id.clone(),
+                    })
+                })
+            })
+            .next();
+        let default_selection = first_selection.clone().unwrap_or(Selection {
+            site_id: String::new(),
+            key_id: String::new(),
+            model_id: String::new(),
+        });
+        // Always back MCP execution with a persisted UUID session so `computer`, `dag`,
+        // `subagent`, and `job` have a valid existing session UUID in SQLite.
+        let sessions = self.inner.store.sessions().await?;
+        let mut session = if let Some(existing) = sessions
+            .into_iter()
+            .find(|s| s.parent_id.is_none() && s.title == "MCP Host")
+        {
+            existing
+        } else {
+            self.inner
+                .store
+                .create_session(
+                    "MCP Host".to_owned(),
+                    workspace.display().to_string(),
+                    default_selection.clone(),
+                    None,
+                    0,
+                )
+                .await?
+        };
+        if session.selection.model_id.is_empty()
+            && let Some(sel) = &first_selection
+        {
+            session = self
+                .inner
+                .store
+                .update_session_settings(&session.id, sel.clone(), None)
+                .await?;
+        }
+        let snapshot = Snapshot::for_mcp(&config);
+        match call {
+            Call::ReadImage(args) => {
+                let image = crate::image_tool::read(workspace, &args.path).await?;
+                Ok((image.summary, image.context))
+            }
+            Call::Dag(args) => self.execute_dag(&session, &snapshot, args, cancel).await,
+            Call::Subagent(args) => {
+                if args.action != "models" && session.selection.model_id.is_empty() {
+                    bail!(
+                        "At least one model must be configured in Celoom Settings before spawning MCP subagents"
+                    );
+                }
+                let host_snapshot = if args.action == "models" {
+                    snapshot
+                } else {
+                    Snapshot::for_session(&config, &session)
+                        .unwrap_or_else(|_| Snapshot::for_mcp(&config))
+                };
+                let text = self
+                    .subagent(&session, args, Vec::new(), &host_snapshot, cancel)
+                    .await?;
+                Ok((text, Vec::new()))
+            }
+            other => {
+                self.execute_leaf_call(&session, &snapshot, other, cancel)
+                    .await
+            }
+        }
+    }
     pub async fn runtime_overview(&self, session_id: Option<&str>) -> Result<Value> {
         let comp = self.inner.computer.status().await;
         let browser_running = comp["browser"]["running"].as_bool() == Some(true)

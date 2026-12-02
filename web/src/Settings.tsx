@@ -1,11 +1,11 @@
 import { QualityChecks } from './QualityChecks';
 import { useEffect, useState, type FormEvent } from 'react';
-import { ChevronRight, GitBranch, Globe2, KeyRound, LockKeyhole, Network, Plus, Save, Search, ShieldCheck, Sparkles, Trash2, Zap } from 'lucide-react';
+import { Check, ChevronRight, Copy, Eye, EyeOff, GitBranch, Globe2, KeyRound, LockKeyhole, Network, Plug, Plus, RefreshCw, Save, Search, ShieldCheck, Sparkles, Trash2, Zap } from 'lucide-react';
 import { AutomatonPreview } from './AutomatonBg';
 import { ANIMATION_STYLES, computeWorkloadDynamics, type AnimationStyleId, type LiveWorkload } from './automatonStyles';
 import { api, ApiError, errorMessage, sanitizeConfig } from './api';
 import { Alert, Field, Modal, ModelSelect, Spinner, Toggle } from './ui';
-import { defaultSearchConfig, modelOptions, sameSelection, type ApiKey, type AppConfig, type Diagnostic, type ModelConfig, type NetworkConfig, type SearchConfig, type Selection, type Site, type SubagentModel } from './types';
+import { defaultMcpConfig, defaultSearchConfig, modelOptions, sameSelection, type ApiKey, type AppConfig, type Diagnostic, type McpConfig, type ModelConfig, type NetworkConfig, type SearchConfig, type Selection, type Site, type SubagentModel } from './types';
 import { poolLimit, selectSubagentModel, validateSubagentModels } from './subagentModels';
 
 const efforts = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
@@ -40,6 +40,13 @@ function validate(config: AppConfig): string {
     try { const url = new URL(search.base_url); if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.search || url.hash) return '搜索地址须为无账号密码、查询参数和片段的 HTTP(S) URL。'; } catch { return '请填写有效的搜索 API 地址。'; }
   } else if (search.provider === 'searxng') return '请填写 SearXNG 地址。';
   if (search.api_key && /^[*•●·…]+$/.test(search.api_key.trim())) return '请填写真实的搜索密钥，或留空保留原值。';
+  const mcp = config.mcp ?? defaultMcpConfig();
+  if (mcp.public_url.trim()) {
+    try { const url = new URL(mcp.public_url.trim()); if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.search || url.hash) return 'MCP 外部映射地址须为无账号密码、查询参数和片段的 HTTP(S) URL。'; } catch { return '请填写有效的 MCP 外部映射地址。'; }
+  }
+  if (mcp.token && /^[*•●·…]+$/.test(mcp.token.trim())) return '不能将掩码保存为 MCP 令牌，请留空保留原值或重新生成。';
+  if (mcp.allow_url_token && mcp.token && /[/?#\s]/.test(mcp.token.trim())) return '开启 URL 内嵌令牌时，令牌中不能包含 /、?、# 或空格。';
+  if (mcp.enabled && !mcp.has_token && !mcp.token?.trim()) return '启用 MCP 服务器前，请先生成或填写 Bearer 认证令牌。';
   return '';
 }
 
@@ -47,7 +54,7 @@ export function Settings({ config, onSaved, onClose, onLoggedOut }: { config: Ap
   const [qualitySelection, setQualitySelection] = useState<{ selection: Selection; name: string } | null>(null);
   const [draft, setDraft] = useState<AppConfig>(() => clone(config));
   const [baseline, setBaseline] = useState(() => JSON.stringify(clone(config)));
-  const [tab, setTab] = useState<'models' | 'subagents' | 'network' | 'animation' | 'security'>('models');
+  const [tab, setTab] = useState<'models' | 'subagents' | 'network' | 'mcp' | 'animation' | 'security'>('models');
   const [siteId, setSiteId] = useState(config.sites[0]?.id ?? '');
   const [keyId, setKeyId] = useState('');
   const [modelId, setModelId] = useState('');
@@ -79,6 +86,10 @@ export function Settings({ config, onSaved, onClose, onLoggedOut }: { config: Ap
     });
     setNotice('');
   }
+  function changeMcp(patch: Partial<McpConfig>) {
+    setDraft(d => ({ ...d, mcp: { ...(d.mcp ?? defaultMcpConfig()), ...patch } }));
+    setNotice('');
+  }
   function close() { if (!busy && (!dirty || confirm('设置尚未保存。确认放弃这些更改？'))) onClose(); }
   async function save() {
     const issue = validateSubagentModels(draft) || validate(draft); if (issue) { setError(issue); return; }
@@ -105,6 +116,7 @@ export function Settings({ config, onSaved, onClose, onLoggedOut }: { config: Ap
       <button className={tab === 'models' ? 'active' : ''} onClick={() => setTab('models')}><Globe2 size={17} />模型连接</button>
       <button className={tab === 'subagents' ? 'active' : ''} onClick={() => setTab('subagents')}><GitBranch size={17} />子代理</button>
       <button className={tab === 'network' ? 'active' : ''} onClick={() => setTab('network')}><Network size={17} />网络与诊断</button>
+      <button className={tab === 'mcp' ? 'active' : ''} onClick={() => setTab('mcp')}><Plug size={17} />MCP 服务</button>
       <button className={tab === 'animation' ? 'active' : ''} onClick={() => setTab('animation')}><Sparkles size={17} />背景动画</button>
       <button className={tab === 'security' ? 'active' : ''} onClick={() => setTab('security')}><ShieldCheck size={17} />安全</button>
     </nav>
@@ -138,6 +150,7 @@ export function Settings({ config, onSaved, onClose, onLoggedOut }: { config: Ap
       </div>}
       {tab === 'subagents' && <SubagentSettings config={draft} onChange={subagent_models => { setDraft(d => ({ ...d, subagent_models })); setNotice(''); }} />}
       {tab === 'network' && <NetworkSettings network={draft.network} onChange={network => setDraft(d => ({ ...d, network }))} search={draft.search ?? defaultSearchConfig()} onSearchChange={changeSearch} saved={config} dirty={dirty} />}
+      {tab === 'mcp' && <McpSettings mcp={draft.mcp ?? defaultMcpConfig()} onChange={changeMcp} />}
       {tab === 'animation' && <AnimationSettingsPanel />}
       {tab === 'security' && <SecuritySettings onLoggedOut={onLoggedOut} />}
       </fieldset>
@@ -222,6 +235,186 @@ function NetworkSettings({ network, onChange, search, onSearchChange, saved, dir
     <section className="diagnostic-panel"><div className="section-heading"><div><h3><Zap size={17} />连接诊断</h3><p className="muted">仅在你点击时发起一次短模型请求，可能产生费用。</p></div></div><div className="diagnostic-actions"><ModelSelect config={saved} value={selection} onChange={setSelection} disabled={busy} /><button className="button secondary" disabled={busy || !selection || dirty} onClick={() => void test()}>{busy ? <Spinner label="诊断中" /> : <><Zap size={15} />测试连接</>}</button></div>{dirty && <p className="field-hint">请先保存配置，再测试最新连接。</p>}{error && <Alert>{error}</Alert>}{result && <div className={`diagnostic-result ${result.ok ? 'success' : 'error'}`}><strong>{result.ok ? '连接成功' : '连接未完成'}</strong><p>{result.message}</p><div className="diagnostic-route"><span>网络路径</span><code>{typeof result.route === 'string' ? result.route : JSON.stringify(result.route) || '未提供'}</code></div><div className="diagnostic-facts"><span>阶段 <b>{result.stage}</b></span><span>模型 <b>{result.model}</b></span><span>耗时 <b>{result.latency_ms} ms</b></span><span>配置 <b>r{result.revision}</b></span></div></div>}</section>
   </div>;
 }
+function generateMcpToken(): string {
+  const bytes = new Uint8Array(24);
+  crypto.getRandomValues(bytes);
+  return 'celoom_mcp_' + Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('');
+}
+
+function McpSettings({ mcp, onChange }: { mcp: McpConfig; onChange: (patch: Partial<McpConfig>) => void }) {
+  const [showToken, setShowToken] = useState(false);
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const localUrl = `${window.location.origin}/mcp`;
+  const trimmedPublic = mcp.public_url.trim().replace(/\/+$/, '');
+  const externalUrl = trimmedPublic ? `${trimmedPublic}/mcp` : '';
+  const baseUrl = externalUrl || localUrl;
+  const plainToken = mcp.token?.trim() ?? '';
+  const geminiUrl = mcp.allow_url_token
+    ? `${baseUrl}/${plainToken || '<你的令牌>'}`
+    : baseUrl;
+
+  async function copyText(key: string, text: string) {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedKey(key);
+      setTimeout(() => setCopiedKey(prev => (prev === key ? null : prev)), 1800);
+    } catch {
+      // Clipboard API may be unavailable on non-secure origins; ignore.
+    }
+  }
+
+  function handleToggleEnable(enabled: boolean) {
+    if (enabled && !mcp.has_token && !mcp.token?.trim()) {
+      setShowToken(true);
+      onChange({ enabled: true, token: generateMcpToken() });
+    } else {
+      onChange({ enabled });
+    }
+  }
+
+  return <div className="network-settings">
+    <div className="section-heading">
+      <div>
+        <p className="section-eyebrow">MCP / MODEL CONTEXT PROTOCOL</p>
+        <h3>本地 MCP 服务器暴露</h3>
+        <p className="muted">通过 Streamable HTTP (<code>/mcp</code>) 将 Celoom 的本地 Linux 工具安全暴露给网页版 Gemini、Gemini CLI 或其他 MCP 客户端。端口映射 / 内网穿透由你自行配置。</p>
+      </div>
+      <Plug size={28} className="accent" />
+    </div>
+
+    <Toggle
+      label="启用 MCP 服务器"
+      hint="关闭时所有 /mcp 请求返回 404；开启后需通过 Bearer 令牌鉴权。"
+      checked={mcp.enabled}
+      onChange={handleToggleEnable}
+    />
+
+    <div className="form-grid" style={{ marginTop: 12 }}>
+      <Field label="本地 MCP 地址" hint="将你的端口映射 / 反向代理指向此地址的 /mcp 路径。">
+        <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+          <input readOnly value={localUrl} spellCheck={false} />
+          <button type="button" className="button secondary" onClick={() => void copyText('local', localUrl)}>
+            {copiedKey === 'local' ? <><Check size={15} />已复制</> : <><Copy size={15} />复制</>}
+          </button>
+        </div>
+      </Field>
+
+      <Field label="外部映射 HTTPS 地址（可选）" hint="填写你配置好的公网 HTTPS 域名（如 https://mcp.example.com），用于 Host 校验并生成可直接填入 Gemini 的完整地址。留空则不限制外部 Host。">
+        <input
+          value={mcp.public_url}
+          onChange={e => onChange({ public_url: e.target.value })}
+          placeholder="https://your-app-link.com"
+          spellCheck={false}
+          autoCapitalize="none"
+        />
+      </Field>
+    </div>
+
+    {(externalUrl || (mcp.allow_url_token && plainToken)) && (
+      <Field
+        label="Gemini 接入地址（MCP Server URL）"
+        hint={
+          mcp.allow_url_token
+            ? plainToken
+              ? '已将令牌内嵌至路径，可直接复制到网页版 Gemini「Connect to an MCP server」（无需额外请求头）。'
+              : '已开启 URL 内嵌令牌；已保存的令牌已脱敏，如需再次获取带明文令牌的完整 URL，请点击下方「生成新令牌」。'
+            : '标准 /mcp 端点（需配合 Authorization: Bearer <令牌> 请求头）。'
+        }
+      >
+        <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+          <input readOnly value={geminiUrl} spellCheck={false} />
+          <button
+            type="button"
+            className="button secondary"
+            disabled={mcp.allow_url_token && !plainToken}
+            onClick={() => void copyText('external', geminiUrl)}
+          >
+            {copiedKey === 'external' ? <><Check size={15} />已复制</> : <><Copy size={15} />复制</>}
+          </button>
+        </div>
+      </Field>
+    )}
+
+    <Field
+      label="Bearer 认证令牌"
+      hint={mcp.has_token && !mcp.token ? '已保存令牌（服务端已加密脱敏）；留空保留原令牌，或点击「生成新令牌」替换并复制。' : '客户端需在请求头携带 Authorization: Bearer <令牌>（或 x-api-key），或通过 /mcp/<令牌> 路径鉴权。保存后服务端将隐藏明文。'}
+    >
+      <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+        <input
+          type={showToken ? 'text' : 'password'}
+          value={mcp.token ?? ''}
+          onChange={e => onChange({ token: e.target.value })}
+          autoComplete="new-password"
+          spellCheck={false}
+          placeholder={mcp.has_token ? '留空保留已有令牌' : '点击右侧生成新令牌，或手动输入'}
+          style={{ flex: '1 1 240px' }}
+        />
+        <button type="button" className="button secondary" onClick={() => setShowToken(s => !s)} title={showToken ? '隐藏令牌' : '显示令牌'}>
+          {showToken ? <EyeOff size={15} /> : <Eye size={15} />}
+        </button>
+        <button type="button" className="button secondary" onClick={() => { setShowToken(true); onChange({ token: generateMcpToken() }); }}>
+          <RefreshCw size={15} />生成新令牌
+        </button>
+        {mcp.token && (
+          <button type="button" className="button secondary" onClick={() => void copyText('token', mcp.token ?? '')}>
+            {copiedKey === 'token' ? <><Check size={15} />已复制</> : <><Copy size={15} />复制令牌</>}
+          </button>
+        )}
+      </div>
+    </Field>
+
+    <Toggle
+      label="URL 内嵌令牌（兼容网页版 Gemini）"
+      hint="开启后支持通过 /mcp/<令牌> 路径直接鉴权，绕过网页版 Gemini 无法配置静态 Bearer 请求头的限制（请仅在 HTTPS 映射时使用）。"
+      checked={mcp.allow_url_token}
+      onChange={allow_url_token => onChange({ allow_url_token })}
+    />
+
+    <section className="search-settings" style={{ marginTop: 16 }}>
+      <div className="section-heading">
+        <div>
+          <h3>工具权限控制</h3>
+          <p className="muted">默认与本地完全一致（含只读/联网/图片读取、文件写入、<code>sudo</code> 终端、<code>dag</code> 并发编排、<code>subagent</code> 子代理、<code>computer</code> 桌面与浏览器控制）。</p>
+        </div>
+      </div>
+      <Toggle
+        label="允许写入与编辑文件（write / edit）"
+        hint="允许外部 MCP 客户端修改工作区内的文件。"
+        checked={mcp.allow_write_tools}
+        onChange={allow_write_tools => onChange({ allow_write_tools })}
+      />
+      <Toggle
+        label="允许执行终端命令（bash / job，含 sudo）"
+        hint="允许外部 MCP 客户端以当前最高权限（含免密 sudo / root）执行 bash 命令及管理后台任务。"
+        checked={mcp.allow_bash}
+        onChange={allow_bash => onChange({ allow_bash })}
+      />
+      <Toggle
+        label="强制 DAG 工具编排（与本地一致）"
+        hint="开启后除 subagent、read_image 外，read/write/edit/glob/grep/bash/job/web_search/web_fetch/computer 均强制通过 dag 并发/单步编排调用，大幅减少网络往返；关闭则拆分为独立工具。"
+        checked={mcp.allow_dag}
+        onChange={allow_dag => onChange({ allow_dag })}
+      />
+      <Toggle
+        label="允许调度子代理（subagent）"
+        hint="允许外部 MCP 客户端查询模型池并启动、克隆、等待或取消子代理。"
+        checked={mcp.allow_subagent}
+        onChange={allow_subagent => onChange({ allow_subagent })}
+      />
+      <Toggle
+        label="允许桌面与浏览器控制（computer）"
+        hint="允许外部 MCP 客户端操控 Celoom 隔离浏览器、桌面或宿主机。"
+        checked={mcp.allow_computer}
+        onChange={allow_computer => onChange({ allow_computer })}
+      />
+    </section>
+
+    <p className="field-hint" style={{ marginTop: 12 }}>
+      接入示例（Gemini CLI）：<code>gemini mcp add --transport http celoom {externalUrl || localUrl} --header "Authorization: Bearer &lt;你的令牌&gt;"</code>
+    </p>
+  </div>;
+}
+
 function SecuritySettings({ onLoggedOut }: { onLoggedOut: () => void }) {
   const [current, setCurrent] = useState(''); const [next, setNext] = useState(''); const [confirmPassword, setConfirmPassword] = useState('');
   const [busy, setBusy] = useState(false); const [error, setError] = useState('');

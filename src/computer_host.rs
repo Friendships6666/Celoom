@@ -139,6 +139,16 @@ impl HostGuard {
         });
         Ok(())
     }
+    /// Read-only host observations (screenshot, observe, ocr, find_color, wait) never
+    /// inject keyboard/mouse input, so they only require the host toggle to be enabled
+    /// and do not yield to human pointer/keyboard activity.
+    pub async fn acquire_read_only(&self, cancel: &CancellationToken) -> Result<CancellationToken> {
+        ensure!(
+            self.inner.enabled.load(Ordering::SeqCst),
+            "HOST_DISABLED: Host takeover was disabled in the GUI. Use browser/desktop isolation instead."
+        );
+        Ok(cancel.child_token())
+    }
     pub async fn acquire(&self, owner: &str, cancel: &CancellationToken) -> Result<HostLease> {
         ensure!(
             self.inner.enabled.load(Ordering::SeqCst),

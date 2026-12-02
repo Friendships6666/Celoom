@@ -302,6 +302,18 @@ impl Store {
                 .api_key
                 .as_ref()
                 .is_some_and(|s| !s.is_empty());
+            proposed.mcp.public_url = proposed.mcp.public_url.trim().trim_end_matches('/').to_owned();
+            if proposed
+                .mcp
+                .token
+                .as_ref()
+                .is_none_or(|s| s.trim().is_empty())
+            {
+                proposed.mcp.token = old.mcp.token.clone();
+            } else {
+                proposed.mcp.token = proposed.mcp.token.take().map(|s| s.trim().to_owned());
+            }
+            proposed.mcp.has_token = proposed.mcp.token.as_ref().is_some_and(|s| !s.is_empty());
             validate_config(&proposed)?;
             proposed.revision = old
                 .revision
@@ -1614,6 +1626,32 @@ pub fn validate_config(c: &AppConfig) -> Result<()> {
         (1..=5).contains(&n.max_attempts),
         "Request attempts must be 1–5"
     );
+    if !c.mcp.public_url.trim().is_empty() {
+        let u = url::Url::parse(c.mcp.public_url.trim()).context("Invalid MCP public URL")?;
+        ensure!(
+            matches!(u.scheme(), "http" | "https")
+                && u.host_str().is_some()
+                && u.username().is_empty()
+                && u.password().is_none()
+                && u.query().is_none()
+                && u.fragment().is_none(),
+            "MCP public URL must be a credential-free HTTP(S) origin without query/fragment"
+        );
+    }
+    if let Some(token) = &c.mcp.token {
+        ensure!(
+            token.len() <= 8192
+                && !token.contains(['\r', '\n', '•'])
+                && (!c.mcp.allow_url_token || !token.contains(['/', '?', '#', ' '])),
+            "Invalid MCP bearer token (URL-embedded tokens cannot contain '/', '?', '#', or spaces)"
+        );
+    }
+    if c.mcp.enabled {
+        ensure!(
+            c.mcp.token.as_ref().is_some_and(|t| !t.trim().is_empty()),
+            "Enabling the MCP server requires a bearer token"
+        );
+    }
     Ok(())
 }
 fn validate_id(id: &str, ids: &mut HashSet<String>) -> Result<()> {

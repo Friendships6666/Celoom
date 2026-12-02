@@ -293,6 +293,29 @@ impl Snapshot {
         }
         Ok(snapshot)
     }
+    /// Lightweight snapshot for MCP tool execution (supports images; independent of LLM model config).
+    pub fn for_mcp(config: &AppConfig) -> Self {
+        Self {
+            revision: config.revision,
+            route: "mcp".into(),
+            model: "mcp".into(),
+            site_name: "mcp".into(),
+            model_name: "mcp".into(),
+            context_window: 128_000,
+            max_output_tokens: 16_384,
+            auto_compact_percent: 95,
+            supports_images: true,
+            strict_tools: false,
+            omit_tool_strict: true,
+            reasoning_replay: false,
+            cache_routing: false,
+            endpoint: Url::parse("https://localhost.invalid").unwrap(),
+            secret: String::new(),
+            effort: String::new(),
+            send_store: false,
+            network: Value::Null,
+        }
+    }
     pub fn same_request_settings(&self, other: &Self) -> bool {
         self.replay_fingerprint() == other.replay_fingerprint()
             && self.effort == other.effort
@@ -336,6 +359,9 @@ impl Snapshot {
     pub fn redact(&self, message: &str) -> String {
         // Do not surface upstream bodies or reqwest's URL-bearing errors. This also
         // protects callers that include the exact key in a locally constructed error.
+        if self.secret.is_empty() {
+            return message.to_owned();
+        }
         message.replace(&self.secret, "[redacted]")
     }
     /// Diagnostic transport shares the normal proxy/TLS policy and adds the

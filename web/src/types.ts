@@ -16,7 +16,29 @@ export interface SearchConfig {
   provider: SearchProvider; base_url: string; api_key?: string; has_api_key?: boolean;
 }
 export const defaultSearchConfig = (): SearchConfig => ({ provider: 'duckduckgo', base_url: '' });
-export interface AppConfig { revision: number; sites: Site[]; network: NetworkConfig; search?: SearchConfig; subagent_models?: SubagentModel[] }
+export interface McpConfig {
+  enabled: boolean;
+  public_url: string;
+  allow_url_token: boolean;
+  allow_write_tools: boolean;
+  allow_bash: boolean;
+  allow_computer: boolean;
+  allow_dag: boolean;
+  allow_subagent: boolean;
+  token?: string;
+  has_token?: boolean;
+}
+export const defaultMcpConfig = (): McpConfig => ({
+  enabled: false,
+  public_url: '',
+  allow_url_token: true,
+  allow_write_tools: true,
+  allow_bash: true,
+  allow_computer: true,
+  allow_dag: true,
+  allow_subagent: true,
+});
+export interface AppConfig { revision: number; sites: Site[]; network: NetworkConfig; search?: SearchConfig; subagent_models?: SubagentModel[]; mcp?: McpConfig }
 export interface Selection { site_id: string; key_id: string; model_id: string }
 export interface SubagentModel { id: string; name: string; selection: Selection; reasoning_effort: string | null; note?: string }
 export interface SubagentSource { site_name?: string; model_name?: string; model?: string; reasoning_effort?: string | null; model_id?: string | null }

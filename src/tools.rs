@@ -749,6 +749,113 @@ pub fn schemas() -> Vec<Value> {
         .collect()
 }
 
+fn strip_nullable_schema(schema: &mut Value) {
+    if let Some(obj) = schema.as_object_mut() {
+        if let Some(types) = obj.get("type").and_then(Value::as_array) {
+            let non_null: Vec<Value> = types
+                .iter()
+                .filter(|v| v.as_str() != Some("null"))
+                .cloned()
+                .collect();
+            if non_null.len() == 1 {
+                obj.insert("type".to_owned(), non_null.into_iter().next().unwrap());
+            } else if !non_null.is_empty() {
+                obj.insert("type".to_owned(), Value::Array(non_null));
+            }
+        }
+        if let Some(enum_vals) = obj.get("enum").and_then(Value::as_array) {
+            let non_null: Vec<Value> = enum_vals
+                .iter()
+                .filter(|v| !v.is_null())
+                .cloned()
+                .collect();
+            obj.insert("enum".to_owned(), Value::Array(non_null));
+        }
+        if let Some(props) = obj.get_mut("properties").and_then(Value::as_object_mut) {
+            for val in props.values_mut() {
+                strip_nullable_schema(val);
+            }
+        }
+        if let Some(items) = obj.get_mut("items") {
+            strip_nullable_schema(items);
+        }
+    }
+}
+
+/// Returns standard MCP tool definitions (`name`, `description`, `inputSchema`)
+/// matching local Celoom's forced-DAG + non-DAG (`subagent`, `read_image`) layout
+/// when `mcp.allow_dag` is enabled, filtered by `McpConfig` permissions.
+pub fn mcp_schemas(mcp: &crate::models::McpConfig) -> Vec<Value> {
+    all_schemas()
+        .into_iter()
+        .filter(|tool| {
+            let name = tool["name"].as_str().unwrap_or_default();
+            if mcp.allow_dag {
+                match name {
+                    "dag" | "read_image" => true,
+                    "subagent" => mcp.allow_subagent,
+                    _ => false,
+                }
+            } else {
+                match name {
+                    "read" | "glob" | "grep" | "web_search" | "web_fetch" | "read_image" => true,
+                    "write" | "edit" => mcp.allow_write_tools,
+                    "bash" | "job" => mcp.allow_bash,
+                    "computer" => mcp.allow_computer,
+                    "subagent" => mcp.allow_subagent,
+                    _ => false,
+                }
+            }
+        })
+        .map(|mut tool| {
+            let name = tool["name"].as_str().unwrap_or_default().to_owned();
+            if name == "dag" {
+                let allowed_inner: Vec<Value> = [
+                    ("read", true),
+                    ("write", mcp.allow_write_tools),
+                    ("edit", mcp.allow_write_tools),
+                    ("glob", true),
+                    ("grep", true),
+                    ("bash", mcp.allow_bash),
+                    ("job", mcp.allow_bash),
+                    ("web_search", true),
+                    ("web_fetch", true),
+                    ("computer", mcp.allow_computer),
+                ]
+                .into_iter()
+                .filter_map(|(t, ok)| ok.then(|| Value::String(t.to_owned())))
+                .collect();
+                tool["parameters"]["properties"]["nodes"]["items"]["properties"]["tool"]["enum"] =
+                    Value::Array(allowed_inner);
+            }
+            let description = tool["description"].as_str().unwrap_or_default();
+            let optional = runtime_optional_fields(&name);
+            let mut properties = serde_json::Map::new();
+            let mut required = Vec::new();
+            if let Some(props) = tool["parameters"]["properties"].as_object() {
+                for (key, schema) in props {
+                    let mut clean = schema.clone();
+                    strip_nullable_schema(&mut clean);
+                    if !optional.contains(&key.as_str()) {
+                        required.push(Value::String(key.clone()));
+                    }
+                    properties.insert(key.clone(), clean);
+                }
+            }
+            json!({
+                "name": name,
+                "description": description,
+                "inputSchema": {
+                    "type": "object",
+                    "properties": properties,
+                    "required": required,
+                    "additionalProperties": false
+                }
+            })
+        })
+        .collect()
+}
+
 fn all_schemas() -> Vec<Value> {
     fn optional(t: &str) -> Value {
         json!({"type":[t,"null"]})

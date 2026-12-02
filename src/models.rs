@@ -20,6 +20,8 @@ pub struct AppConfig {
     pub search: SearchConfig,
     #[serde(default)]
     pub subagent_models: Vec<SubagentModel>,
+    #[serde(default)]
+    pub mcp: McpConfig,
 }
 impl AppConfig {
     pub fn sanitized(&self) -> Self {
@@ -32,7 +34,57 @@ impl AppConfig {
         }
         c.search.has_api_key = c.search.api_key.as_ref().is_some_and(|s| !s.is_empty());
         c.search.api_key = None;
+        c.mcp.has_token = c.mcp.token.as_ref().is_some_and(|s| !s.is_empty());
+        c.mcp.token = None;
         c
+    }
+}
+
+/// Configuration for the optional external Streamable HTTP MCP server (`/mcp`).
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct McpConfig {
+    pub enabled: bool,
+    pub public_url: String,
+    pub allow_url_token: bool,
+    pub allow_write_tools: bool,
+    pub allow_bash: bool,
+    pub allow_computer: bool,
+    pub allow_dag: bool,
+    pub allow_subagent: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub token: Option<String>,
+    pub has_token: bool,
+}
+impl Default for McpConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            public_url: String::new(),
+            allow_url_token: true,
+            allow_write_tools: true,
+            allow_bash: true,
+            allow_computer: true,
+            allow_dag: true,
+            allow_subagent: true,
+            token: None,
+            has_token: false,
+        }
+    }
+}
+impl std::fmt::Debug for McpConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("McpConfig")
+            .field("enabled", &self.enabled)
+            .field("public_url", &self.public_url)
+            .field("allow_url_token", &self.allow_url_token)
+            .field("allow_write_tools", &self.allow_write_tools)
+            .field("allow_bash", &self.allow_bash)
+            .field("allow_computer", &self.allow_computer)
+            .field("allow_dag", &self.allow_dag)
+            .field("allow_subagent", &self.allow_subagent)
+            .field("has_token", &self.token.as_ref().is_some_and(|s| !s.is_empty()))
+            .finish()
     }
 }
 
